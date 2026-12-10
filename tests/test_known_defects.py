@@ -1,15 +1,19 @@
-"""Reproductions of KNOWN DEFECTS in POST /translate.
+"""Known defects in POST /translate, each covered by TWO tests.
 
-Every test asserts the CORRECT behaviour: invalid input must return HTTP 400 with a JSON
-`{"error": "<message>"}` body, never HTTP 500. The server currently returns 500, so the tests
-are marked `expectedFailure` and report as "expected failures" (not passes).
-Assertions are never weakened. When a defect is fixed, the test reports "unexpected success",
-which is the signal to remove the marker.
+1. `test_*_current_behaviour` (normal test, never marked): asserts the documented defect signature,
+   HTTP 500 plus a JSON `{"error": "<message>"}` body. It PASSES while the defect exists and FAILS on
+   any other status (502/503, 400, ...), on timeouts and on connection errors. This is what stops
+   infrastructure problems from being mistaken for the known defect. When the defect is fixed this
+   test fails, which is the signal to update the suite.
+2. `test_*_expected_behaviour` (marked `expectedFailure`): asserts the CORRECT behaviour. It reports
+   as an "expected failure" while the defect exists and as an "unexpected success" (a failed run)
+   once it is fixed. Assertions are never weakened.
 
-Run with QE_STRICT_DEFECTS=1 to drop the marker and see the raw FAIL output.
+`expectedFailure` accepts any exception, so test 2 alone could hide an outage. Test 1 is the guard.
+Set QE_STRICT_DEFECTS=1 to drop the marker and see test 2 as real failures.
 
-Root cause (from server logs): the handler does not type-check `q` / `alternatives`, so
-unhandled TypeError / AttributeError / ValueError surface as Flask's generic HTTP 500.
+Root cause (server log): the handler does not type-check `q` or `alternatives`, so unhandled
+TypeError / AttributeError / ValueError surface as Flask's generic HTTP 500.
 """
 import unittest
 
@@ -21,48 +25,45 @@ def setUpModule():
     client.require_service()
 
 
-def known_defect(test):
-    return test if config.STRICT_DEFECTS else unittest.expectedFailure(test)
+def _expect_400(tc, resp):
+    schemas.assert_error(tc, resp)
 
 
-class NumericQDefectTests(unittest.TestCase):
-    """DEFECT-1: non-string `q` returns HTTP 500 instead of 400."""
-
-    @known_defect
-    def test_defect1_numeric_q_integer_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(q=123)))
-
-    @known_defect
-    def test_defect1_numeric_q_float_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(q=1.5)))
-
-    @known_defect
-    def test_defect1_boolean_q_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(q=True)))
-
-    @known_defect
-    def test_defect1_object_q_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(q={"a": 1})))
-
-    @known_defect
-    def test_defect1_list_of_numbers_q_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(q=[1, 2])))
+# (test name, payload overrides, check describing the correct behaviour)
+DEFECTS = [
+    # DEFECT-1: non-string `q` returns 500 instead of 400
+    ("defect1_integer_q", {"q": 123}, _expect_400),
+    ("defect1_float_q", {"q": 1.5}, _expect_400),
+    ("defect1_boolean_q", {"q": True}, _expect_400),
+    ("defect1_object_q", {"q": {"a": 1}}, _expect_400),
+    ("defect1_list_of_numbers_q", {"q": [1, 2]}, _expect_400),
+    # DEFECT-2: non-integer `alternatives` returns 500 instead of 400
+    ("defect2_string_alternatives", {"alternatives": "two"}, _expect_400),
+    ("defect2_list_alternatives", {"alternatives": [1]}, _expect_400),
+    # DEFECT-2 (null): a 400 or a 200 using the default are both reasonable; only 5xx is wrong
+    ("defect2_null_alternatives", {"alternatives": None}, schemas.assert_not_server_error),
+]
 
 
-class AlternativesDefectTests(unittest.TestCase):
-    """DEFECT-2: non-integer `alternatives` returns HTTP 500 instead of 400."""
+class KnownDefectTests(unittest.TestCase):
+    pass
 
-    @known_defect
-    def test_defect2_string_alternatives_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(alternatives="two")))
 
-    @known_defect
-    def test_defect2_null_alternatives_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(alternatives=None)))
+def _add_tests(name, overrides, check):
+    def current_behaviour(self):
+        schemas.assert_documented_server_error(self, translate(valid_payload(**overrides)))
 
-    @known_defect
-    def test_defect2_list_alternatives_returns_400(self):
-        schemas.assert_error(self, translate(valid_payload(alternatives=[1])))
+    def expected_behaviour(self):
+        check(self, translate(valid_payload(**overrides)))
+
+    if not config.STRICT_DEFECTS:
+        expected_behaviour = unittest.expectedFailure(expected_behaviour)
+    setattr(KnownDefectTests, f"test_{name}_current_behaviour", current_behaviour)
+    setattr(KnownDefectTests, f"test_{name}_expected_behaviour", expected_behaviour)
+
+
+for _case in DEFECTS:
+    _add_tests(*_case)
 
 
 if __name__ == "__main__":

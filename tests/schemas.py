@@ -34,3 +34,26 @@ def assert_error(tc, resp, status=400):
     for marker in LEAK_MARKERS:
         tc.assertNotIn(marker, resp.text, f"response leaks internal detail ({marker!r})")
     return body
+
+
+def assert_documented_server_error(tc, resp):
+    """The exact known-defect signature: HTTP 500 with a JSON body whose only key is a non-empty `error` string.
+
+    Any other status, content type or body shape fails, so outages (502/503), timeouts and
+    proxy error pages are never mistaken for the known defect.
+    """
+    tc.assertEqual(resp.status, 500, f"Not the documented defect: expected 500, got {resp.status}: {resp.text[:200]}")
+    body = assert_json(tc, resp)
+    tc.assertEqual(set(body), {"error"}, f"Unexpected 500 body keys: {sorted(body)}")
+    tc.assertIsInstance(body["error"], str)
+    tc.assertTrue(body["error"].strip())
+    return body
+
+
+def assert_not_server_error(tc, resp):
+    """Contract when the correct status is not pinned down: either a valid translation (200) or a clean 400."""
+    tc.assertIn(resp.status, (200, 400), f"Expected 200 or 400, got {resp.status}: {resp.text[:200]}")
+    if resp.status == 200:
+        assert_translation_success(tc, resp)
+    else:
+        assert_error(tc, resp)

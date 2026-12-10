@@ -50,7 +50,11 @@ def request(method, path, body=None, content_type="application/json"):
 
 
 def translate(payload=None, raw=None, content_type="application/json"):
-    """POST /translate. Pass `payload` (JSON-serialised, api_key added if configured) or `raw` bytes."""
+    """POST /translate. Pass `payload` (JSON-serialised, api_key added if configured) or `raw` bytes.
+
+    Raw-payload tests (malformed JSON, empty body, form-encoded, text/plain) never send an API key,
+    so they assume API-key enforcement is disabled on the instance under test.
+    """
     if raw is not None:
         return request("POST", "/translate", raw, content_type)
     if config.API_KEY and isinstance(payload, dict) and "api_key" not in payload:
